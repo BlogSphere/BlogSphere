@@ -50,6 +50,48 @@ export default function Admin() {
   const [dailyReportLoading, setDailyReportLoading] = useState(false);
   const [generatingBriefDate, setGeneratingBriefDate] = useState('');
 
+  // Content Moderation Queue (Detoxify + Sentiment)
+  const [moderationQueue, setModerationQueue] = useState({ blogs: [], comments: [], total: 0 });
+  const [moderationLoading, setModerationLoading] = useState(false);
+  const [moderationActionId, setModerationActionId] = useState('');
+
+  const fetchModerationQueue = async () => {
+    setModerationLoading(true);
+    try {
+      const res = await api.get('/api/admin/moderation/queue');
+      setModerationQueue({
+        blogs: res.data.blogs || [],
+        comments: res.data.comments || [],
+        total: res.data.total || 0
+      });
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to load moderation queue.', 'error');
+    } finally {
+      setModerationLoading(false);
+    }
+  };
+
+  const handleResolveModeration = async (type, id, moderationStatus) => {
+    setModerationActionId(`${type}-${id}`);
+    try {
+      await api.patch(`/api/admin/moderation/${type}/${id}`, { moderationStatus });
+      setModerationQueue((prev) => {
+        const key = type === 'blog' ? 'blogs' : 'comments';
+        const nextList = prev[key].filter((item) => item._id !== id);
+        return {
+          ...prev,
+          [key]: nextList,
+          total: (type === 'blog' ? nextList.length + prev.comments.length : prev.blogs.length + nextList.length)
+        };
+      });
+      showToast(`${type === 'blog' ? 'Blog' : 'Comment'} marked as ${moderationStatus}.`, 'success');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'Failed to update moderation status.', 'error');
+    } finally {
+      setModerationActionId('');
+    }
+  };
+
   const fetchDailyReport = async (forceRefresh = false) => {
     if (!forceRefresh) {
       const cached = getCache('admin_daily_report');
@@ -198,9 +240,10 @@ export default function Admin() {
       api.get('/api/users'),
       api.get('/api/blogs?status=all'),
       api.get('/api/restricted-words'),
-      api.get('/api/blogs/flagged')
+      api.get('/api/blogs/flagged'),
+      api.get('/api/admin/moderation/queue').catch(() => ({ data: { blogs: [], comments: [], total: 0 } }))
     ])
-      .then(([usersRes, blogsRes, wordsRes, flaggedRes]) => {
+      .then(([usersRes, blogsRes, wordsRes, flaggedRes, modRes]) => {
         const uList = usersRes.data.users || [];
         const bList = blogsRes.data.blogs || [];
         const wList = wordsRes.data.words || [];
@@ -210,6 +253,11 @@ export default function Admin() {
         setBlogsList(bList);
         setRestrictedWords(wList);
         setFlaggedBlogs(fList);
+        setModerationQueue({
+          blogs: modRes.data.blogs || [],
+          comments: modRes.data.comments || [],
+          total: modRes.data.total || 0
+        });
 
         // Update local and cookie cache
         setCache('admin_users', uList);
@@ -378,6 +426,17 @@ export default function Admin() {
         >
           <AlertTriangle className="w-4 h-4 text-rose-500" />
           <span>Flagged Posts ({flaggedBlogs.length})</span>
+        </button>
+        <button
+          onClick={() => { setActiveTab('moderation'); fetchModerationQueue(); }}
+          className={`px-6 py-2 text-sm font-semibold rounded-full transition-all flex items-center gap-2 flex-shrink-0 ${
+            activeTab === 'moderation'
+              ? 'bg-white dark:bg-[#1b1f2b] text-amber-500 shadow-sm font-bold'
+              : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4 text-amber-500" />
+          <span>Moderation Queue ({moderationQueue.total})</span>
         </button>
         <button
           onClick={() => { setActiveTab('earnings'); if (earningsReport.length === 0) fetchEarningsReport(); }}
@@ -669,6 +728,175 @@ export default function Admin() {
                 </div>
               )}
             </div>
+          </div>
+        ) : activeTab === 'moderation' ? (
+          /* AI Toxicity Moderation Queue Tab */
+          <div className="space-y-8">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-amber-500" />
+                  <span>Content Moderation Queue</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Borderline blogs and comments flagged by the local toxicity restriction box (`moderationStatus: "review"`), sorted by toxicity score.
+                </p>
+              </div>
+              <button
+                onClick={fetchModerationQueue}
+                disabled={moderationLoading}
+                className="px-4 py-2 rounded-full text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-[#1b1f2b] dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition-all disabled:opacity-50"
+              >
+                {moderationLoading ? 'Refreshing...' : 'Refresh Queue'}
+              </button>
+            </div>
+
+            {moderationLoading && moderationQueue.total === 0 ? (
+              <p className="text-center py-8 text-xs text-slate-400">Loading moderation queue...</p>
+            ) : moderationQueue.total === 0 ? (
+              <div className="text-center py-12 text-slate-400 dark:text-slate-500">
+                <ShieldCheck className="w-10 h-10 mx-auto mb-2 text-emerald-500/60" />
+                <p className="text-sm font-semibold">All clear! No items waiting for moderation review.</p>
+              </div>
+            ) : (
+              <>
+                {/* Flagged Blogs */}
+                {moderationQueue.blogs.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Blogs for Review ({moderationQueue.blogs.length})
+                    </h3>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-100 dark:border-slate-800 text-slate-400 font-bold uppercase text-[10px] tracking-wider">
+                            <th className="pb-3 pl-2">Article</th>
+                            <th className="pb-3">Author</th>
+                            <th className="pb-3 text-center">Toxicity</th>
+                            <th className="pb-3 text-center">Sentiment</th>
+                            <th className="pb-3 text-right pr-2">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {moderationQueue.blogs.map((item) => {
+                            const toxPct = Math.round((item.toxicityScores?.toxicity || 0) * 100);
+                            const busy = moderationActionId === `blog-${item._id}`;
+                            return (
+                              <tr key={item._id} className="hover:bg-slate-50/40 dark:hover:bg-slate-800/20">
+                                <td className="py-3.5 pl-2 max-w-xs">
+                                  <Link to={`/blog/${item.slug}`} className="font-semibold text-slate-800 dark:text-slate-100 hover:text-amber-500 line-clamp-1">
+                                    {item.title}
+                                  </Link>
+                                  <span className="text-[10px] text-slate-400 uppercase">{item.category || 'Uncategorized'} · {item.status}</span>
+                                </td>
+                                <td className="py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                                  {item.author?.name || 'Unknown'}
+                                </td>
+                                <td className="py-3.5 text-center">
+                                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                                    {toxPct}%
+                                  </span>
+                                </td>
+                                <td className="py-3.5 text-center">
+                                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                    {item.sentiment || 'unknown'}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 text-right pr-2 space-x-2 whitespace-nowrap">
+                                  <button
+                                    disabled={busy}
+                                    onClick={() => handleResolveModeration('blog', item._id, 'approved')}
+                                    className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 disabled:opacity-50"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    disabled={busy}
+                                    onClick={() => handleResolveModeration('blog', item._id, 'hidden')}
+                                    className="px-3 py-1 rounded-lg text-xs font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                                  >
+                                    Hide
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* Flagged Comments */}
+                {moderationQueue.comments.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Comments for Review ({moderationQueue.comments.length})
+                    </h3>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-100 dark:border-slate-800 text-slate-400 font-bold uppercase text-[10px] tracking-wider">
+                            <th className="pb-3 pl-2">Comment</th>
+                            <th className="pb-3">User / Article</th>
+                            <th className="pb-3 text-center">Toxicity</th>
+                            <th className="pb-3 text-center">Sentiment</th>
+                            <th className="pb-3 text-right pr-2">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {moderationQueue.comments.map((item) => {
+                            const toxPct = Math.round((item.toxicityScores?.toxicity || 0) * 100);
+                            const busy = moderationActionId === `comment-${item._id}`;
+                            return (
+                              <tr key={item._id} className="hover:bg-slate-50/40 dark:hover:bg-slate-800/20">
+                                <td className="py-3.5 pl-2 max-w-sm text-xs text-slate-700 dark:text-slate-200">
+                                  {item.text}
+                                </td>
+                                <td className="py-3.5 text-xs text-slate-500 dark:text-slate-400">
+                                  <span className="font-semibold text-slate-700 dark:text-slate-200 block">{item.userId?.name || 'Unknown'}</span>
+                                  {item.blogId?.slug ? (
+                                    <Link to={`/blog/${item.blogId.slug}`} className="text-[10px] hover:text-amber-500 line-clamp-1">
+                                      {item.blogId.title}
+                                    </Link>
+                                  ) : null}
+                                </td>
+                                <td className="py-3.5 text-center">
+                                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                                    {toxPct}%
+                                  </span>
+                                </td>
+                                <td className="py-3.5 text-center">
+                                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                    {item.sentiment || 'unknown'}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 text-right pr-2 space-x-2 whitespace-nowrap">
+                                  <button
+                                    disabled={busy}
+                                    onClick={() => handleResolveModeration('comment', item._id, 'approved')}
+                                    className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 disabled:opacity-50"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    disabled={busy}
+                                    onClick={() => handleResolveModeration('comment', item._id, 'hidden')}
+                                    className="px-3 py-1 rounded-lg text-xs font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                                  >
+                                    Hide
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         ) : activeTab === 'flagged' ? (
           /* Flagged Posts Tab */

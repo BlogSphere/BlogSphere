@@ -11,6 +11,15 @@ import Comment from '../models/Comment.js';
 import { checkRestrictedContent } from './restrictedWordController.js';
 import { recalculateReputation } from './userController.js';
 import { recommendationEngine } from '../services/ai/recommendationEngine.js';
+import { queueBlogEmbedding } from '../services/embedding.service.js';
+import { similarBlogs, VectorSearchError } from '../services/vectorStore.js';
+import { getVectorConfig } from '../config/vector.config.js';
+import { isValidObjectId, parseBoundedInt } from '../utils/validate.js';
+import { analyzeContent, buildModerationText, getFlaggedCategories, ZERO_TOXICITY } from '../services/contentGuard.js';
+
+// Short-TTL in-memory dedupe cache for POST /api/blogs/:id/view
+const recentViewCache = new Map();
+const VIEW_CACHE_MAX_SIZE = 5000;
 
 const sanitizeBlogObject = (blogDoc) => {
   if (!blogDoc) return null;
@@ -270,6 +279,35 @@ export const createBlog = async (req, res) => {
       finalScheduledPublishTime = schedTime;
     }
 
+    // Local content moderation gate (toxicity blocks/flags; sentiment is metadata only)
+    // Fails open: if moderation throws, still save the blog with moderationStatus: "review"
+    let moderationStatus = 'approved';
+    let sentiment = { label: 'unknown', confidence: 0 };
+    let toxicityScores = { ...ZERO_TOXICITY };
+
+    try {
+      const moderationText = buildModerationText({
+        title,
+        summary: req.body.summary || req.body.excerpt || '',
+        content
+      }, 4000);
+      const result = await analyzeContent(moderationText);
+      sentiment = result.sentiment;
+      toxicityScores = result.toxicity;
+
+      if (result.action === 'hide') {
+        return res.status(422).json({
+          error: 'Blog blocked by moderation.',
+          flaggedCategories: getFlaggedCategories(result.toxicity)
+        });
+      }
+
+      moderationStatus = result.action === 'flag' ? 'review' : 'approved';
+    } catch (modErr) {
+      console.error('[ContentGuard] Blog creation moderation failed (failing open to review):', modErr.message);
+      moderationStatus = 'review';
+    }
+
     // Generate unique concise slug with unique ID
     const slug = await generateUniqueSlug(title);
 
@@ -286,10 +324,15 @@ export const createBlog = async (req, res) => {
       community: community || null,
       isAnonymous: isAnonymous || false,
       commentsEnabled: commentsEnabled !== undefined ? Boolean(commentsEnabled) : true,
-      scheduledPublishTime: finalScheduledPublishTime
+      scheduledPublishTime: finalScheduledPublishTime,
+      sentiment: sentiment.label,
+      sentimentConfidence: sentiment.confidence,
+      moderationStatus,
+      toxicityScores
     });
 
     await blog.save();
+    queueBlogEmbedding(blog._id);
 
     // Notify any collaborators added
     if (collaborators && collaborators.length > 0) {
@@ -341,10 +384,14 @@ export const createBlog = async (req, res) => {
 
 export const getBlogs = async (req, res) => {
   try {
-    const { category, tag, author, search, status, page, limit, sortBy } = req.query;
+    const { category, tag, author, search, status, page, limit, sortBy, sort } = req.query;
+    const effectiveSort = String(sort || sortBy || 'recent').trim().toLowerCase();
     const query = {};
+    const andConditions = [];
 
-    if (category) query.category = category;
+    if (category) {
+      andConditions.push({ $or: [{ category }, { categories: category }] });
+    }
     if (tag) query.tags = tag;
     
     if (author) {
@@ -354,10 +401,12 @@ export const getBlogs = async (req, res) => {
       
       const isSelf = req.user && req.user._id.toString() === author.toString();
       if (isSelf || req.query.includeCollaborations === 'true') {
-        query.$or = [
-          { author: authorId },
-          { collaborators: authorId }
-        ];
+        andConditions.push({
+          $or: [
+            { author: authorId },
+            { collaborators: authorId }
+          ]
+        });
       } else {
         query.author = authorId;
         query.isAnonymous = { $ne: true };
@@ -371,41 +420,97 @@ export const getBlogs = async (req, res) => {
       query.status = 'published';
     }
 
+    // Exclude moderation-hidden blogs from public reads (admins can still view them)
+    if (req.user?.role !== 'admin') {
+      query.moderationStatus = { $ne: 'hidden' };
+    }
+
     if (search) {
       const matchingAuthors = await User.find({ name: { $regex: search, $options: 'i' } }).select('_id');
       const authorIds = matchingAuthors.map(u => u._id);
 
-      query.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { category: { $regex: search, $options: 'i' } },
-        { tags: { $regex: search, $options: 'i' } },
-        { content: { $regex: search, $options: 'i' } },
-        { author: { $in: authorIds } }
-      ];
+      andConditions.push({
+        $or: [
+          { title: { $regex: search, $options: 'i' } },
+          { category: { $regex: search, $options: 'i' } },
+          { categories: { $regex: search, $options: 'i' } },
+          { tags: { $regex: search, $options: 'i' } },
+          { content: { $regex: search, $options: 'i' } },
+          { author: { $in: authorIds } }
+        ]
+      });
+    }
+
+    if (andConditions.length > 0) {
+      query.$and = andConditions;
     }
 
     const pageNum = parseInt(page, 10);
     const limitNum = parseInt(limit, 10);
+    const hasPagination = !isNaN(pageNum) && !isNaN(limitNum) && pageNum > 0 && limitNum > 0;
 
     let blogs;
     const totalBlogs = await Blog.countDocuments(query);
 
-    if (!isNaN(pageNum) && !isNaN(limitNum)) {
+    if (hasPagination || effectiveSort === 'trending') {
       const pipeline = [
         { $match: query },
-        { $addFields: { likesCount: { $size: { $ifNull: ['$likes', []] } } } }
+        {
+          $addFields: {
+            likesCount: { $size: { $ifNull: ['$likes', []] } },
+            commentsCountSafe: { $ifNull: ['$commentCount', 0] }
+          }
+        }
       ];
 
-      if (sortBy === 'likes') {
+      if (effectiveSort === 'likes') {
         pipeline.push({ $sort: { likesCount: -1, createdAt: -1 } });
-      } else if (sortBy === 'views') {
+      } else if (effectiveSort === 'views' || effectiveSort === 'most-viewed') {
         pipeline.push({ $sort: { views: -1, createdAt: -1 } });
+      } else if (effectiveSort === 'trending') {
+        const nowMs = Date.now();
+        pipeline.push(
+          {
+            $addFields: {
+              hoursOld: {
+                $max: [
+                  0,
+                  {
+                    $divide: [
+                      { $subtract: [new Date(nowMs), { $ifNull: ['$publishedAt', '$createdAt'] }] },
+                      1000 * 60 * 60
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            $addFields: {
+              trendingScore: {
+                $divide: [
+                  {
+                    $add: [
+                      { $ifNull: ['$views', 0] },
+                      { $multiply: ['$likesCount', 3] },
+                      { $multiply: ['$commentsCountSafe', 2] }
+                    ]
+                  },
+                  { $pow: [{ $add: ['$hoursOld', 2] }, 1.2] }
+                ]
+              }
+            }
+          },
+          { $sort: { trendingScore: -1, views: -1, createdAt: -1 } }
+        );
       } else {
         pipeline.push({ $sort: { createdAt: -1 } });
       }
 
-      pipeline.push({ $skip: (pageNum - 1) * limitNum });
-      pipeline.push({ $limit: limitNum });
+      if (hasPagination) {
+        pipeline.push({ $skip: (pageNum - 1) * limitNum });
+        pipeline.push({ $limit: limitNum });
+      }
 
       const aggregatedBlogs = await Blog.aggregate(pipeline);
       
@@ -418,9 +523,10 @@ export const getBlogs = async (req, res) => {
         .populate('author', 'name profileImage bio')
         .populate('collaborators', 'name profileImage');
 
-      if (sortBy === 'views') {
+      if (effectiveSort === 'views' || effectiveSort === 'most-viewed') {
         blogsQuery = blogsQuery.sort({ views: -1, createdAt: -1 });
-      } else if (sortBy === 'likes') {
+        blogs = await blogsQuery;
+      } else if (effectiveSort === 'likes') {
         const results = await blogsQuery.sort({ createdAt: -1 });
         results.sort((a, b) => (b.likes?.length || 0) - (a.likes?.length || 0));
         blogs = results;
@@ -433,9 +539,9 @@ export const getBlogs = async (req, res) => {
     res.status(200).json({ 
       blogs: sanitizedBlogs,
       total: totalBlogs,
-      currentPage: pageNum || 1,
-      totalPages: limitNum ? Math.ceil(totalBlogs / limitNum) : 1,
-      hasMore: !isNaN(pageNum) && !isNaN(limitNum) ? (pageNum * limitNum < totalBlogs) : false
+      currentPage: hasPagination ? pageNum : 1,
+      totalPages: hasPagination ? Math.ceil(totalBlogs / limitNum) : 1,
+      hasMore: hasPagination ? (pageNum * limitNum < totalBlogs) : false
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -463,6 +569,10 @@ export const getBlogBySlug = async (req, res) => {
     }
 
     if (!blog) {
+      return res.status(404).json({ error: 'Blog post not found.' });
+    }
+
+    if (blog.moderationStatus === 'hidden' && req.user?.role !== 'admin') {
       return res.status(404).json({ error: 'Blog post not found.' });
     }
 
@@ -546,6 +656,36 @@ export const updateBlog = async (req, res) => {
       return res.status(400).json({ error: `Content contains restricted words: ${foundRestricted.join(', ')}` });
     }
 
+    // Re-run local content moderation gate when title, summary, or content changes
+    let updatedModeration = null;
+    if (title !== undefined || content !== undefined || req.body.summary !== undefined || req.body.excerpt !== undefined) {
+      try {
+        const moderationText = buildModerationText({
+          title: title !== undefined ? title : blog.title,
+          summary: req.body.summary !== undefined ? req.body.summary : (req.body.excerpt !== undefined ? req.body.excerpt : blog.summary),
+          content: finalContent
+        }, 4000);
+        const result = await analyzeContent(moderationText);
+
+        if (result.action === 'hide') {
+          return res.status(422).json({
+            error: 'Blog blocked by moderation.',
+            flaggedCategories: getFlaggedCategories(result.toxicity)
+          });
+        }
+
+        updatedModeration = {
+          sentiment: result.sentiment.label,
+          sentimentConfidence: result.sentiment.confidence,
+          moderationStatus: result.action === 'flag' ? 'review' : 'approved',
+          toxicityScores: result.toxicity
+        };
+      } catch (modErr) {
+        console.error('[ContentGuard] Blog update moderation failed (failing open to review):', modErr.message);
+        updatedModeration = { moderationStatus: 'review' };
+      }
+    }
+
     // Validate scheduled publish time
     let finalScheduledPublishTime = blog.scheduledPublishTime;
     const finalStatus = status !== undefined ? status : blog.status;
@@ -608,9 +748,16 @@ export const updateBlog = async (req, res) => {
     if (isAuthor) {
       blog.collaborators = collaborators !== undefined ? collaborators : blog.collaborators;
     }
+    if (updatedModeration) {
+      if (updatedModeration.sentiment !== undefined) blog.sentiment = updatedModeration.sentiment;
+      if (updatedModeration.sentimentConfidence !== undefined) blog.sentimentConfidence = updatedModeration.sentimentConfidence;
+      if (updatedModeration.moderationStatus !== undefined) blog.moderationStatus = updatedModeration.moderationStatus;
+      if (updatedModeration.toxicityScores !== undefined) blog.toxicityScores = updatedModeration.toxicityScores;
+    }
     blog.updatedAt = Date.now();
 
     await blog.save();
+    queueBlogEmbedding(blog._id);
 
     // Calculate reputation if status changes or remains published
     if (blog.status === 'published' || wasPublished) {
@@ -726,8 +873,157 @@ export const likeBlog = async (req, res) => {
 
     await blog.save();
     await recalculateReputation(blog.author._id);
-    res.status(200).json({ message: isLiked ? 'Blog liked' : 'Blog unliked', likesCount: blog.likes.length, isLiked });
+    res.status(200).json({ message: isLiked ? 'Blog liked' : 'Blog unliked', likesCount: blog.likes.length, likeCount: blog.likes.length, isLiked });
   } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+/**
+ * Removes the authenticated user's like from a blog (DELETE /api/blogs/:id/like).
+ * Keeps likes array and denormalized likeCount synchronized.
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ */
+export const unlikeBlog = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isValidObjectId(String(id || ''))) {
+      return res.status(400).json({ error: 'Invalid blog ID.' });
+    }
+
+    const blog = await Blog.findById(id);
+    if (!blog) {
+      return res.status(404).json({ error: 'Blog not found' });
+    }
+
+    blog.likes = blog.likes.filter((uid) => uid.toString() !== req.user._id.toString());
+    blog.likeCount = blog.likes.length;
+    await blog.save();
+
+    await recalculateReputation(blog.author);
+    res.status(200).json({
+      message: 'Blog unliked',
+      likesCount: blog.likeCount,
+      likeCount: blog.likeCount,
+      isLiked: false
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+/**
+ * Atomically increments a blog's view counter (POST /api/blogs/:id/view).
+ * Deduplicates repeat views per user/IP using a short in-memory TTL cache.
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ */
+export const incrementBlogView = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isValidObjectId(String(id || ''))) {
+      return res.status(400).json({ error: 'Invalid blog ID.' });
+    }
+
+    const { viewDedupeTtlMs } = getVectorConfig();
+    const viewerKey = req.user?._id?.toString()
+      || (req.headers['x-forwarded-for']?.toString().split(',')[0].trim())
+      || req.ip
+      || 'anonymous';
+    const cacheKey = `${id}:${viewerKey}`;
+    const now = Date.now();
+    const expiresAt = recentViewCache.get(cacheKey);
+
+    if (expiresAt && expiresAt > now) {
+      const current = await Blog.findById(id).select('views').lean();
+      if (!current) {
+        return res.status(404).json({ error: 'Blog not found' });
+      }
+      return res.status(200).json({ views: current.views || 0, deduplicated: true });
+    }
+
+    const updated = await Blog.findByIdAndUpdate(
+      id,
+      { $inc: { views: 1 } },
+      { new: true, projection: { views: 1 } }
+    ).lean();
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Blog not found' });
+    }
+
+    if (recentViewCache.size >= VIEW_CACHE_MAX_SIZE) {
+      for (const [k, exp] of recentViewCache.entries()) {
+        if (exp <= now) recentViewCache.delete(k);
+      }
+      if (recentViewCache.size >= VIEW_CACHE_MAX_SIZE) {
+        recentViewCache.clear();
+      }
+    }
+    recentViewCache.set(cacheKey, now + viewDedupeTtlMs);
+
+    res.status(200).json({ views: updated.views, deduplicated: false });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+/**
+ * Returns the top most-viewed published blogs using the { views: -1 } index.
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ */
+export const getMostViewedBlogs = async (req, res) => {
+  try {
+    const limit = parseBoundedInt(req.query.limit, 10, { min: 1, max: 50 });
+    const category = typeof req.query.category === 'string' && req.query.category.trim()
+      ? req.query.category.trim()
+      : null;
+
+    const filter = { status: 'published' };
+    if (req.user?.role !== 'admin') {
+      filter.moderationStatus = { $ne: 'hidden' };
+    }
+    if (category) {
+      filter.$or = [{ category }, { categories: category }];
+    }
+
+    const blogs = await Blog.find(filter)
+      .sort({ views: -1, createdAt: -1 })
+      .limit(limit)
+      .populate('author', 'name username profileImage bio badge')
+      .populate('collaborators', 'name profileImage');
+
+    res.status(200).json({
+      blogs: blogs.map((b) => sanitizeBlogObject(b)),
+      total: blogs.length
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+/**
+ * Returns semantically similar blogs using Atlas Vector Search (GET /api/blogs/:id/similar).
+ * Fails gracefully with HTTP 503 and a clear message if the index or embedding is missing.
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ */
+export const getSimilarBlogsVector = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const limit = parseBoundedInt(req.query.limit, 6, { min: 1, max: 20 });
+
+    const results = await similarBlogs(id, limit);
+    res.status(200).json({
+      blogs: results.map((b) => sanitizeBlogObject(b)),
+      total: results.length
+    });
+  } catch (error) {
+    if (error instanceof VectorSearchError) {
+      return res.status(error.statusCode).json({ error: error.message, code: error.code });
+    }
     res.status(500).json({ error: error.message });
   }
 };
@@ -760,6 +1056,7 @@ export const getRecommendations = async (req, res) => {
 
       const query = {
         status: 'published',
+        moderationStatus: { $ne: 'hidden' },
         _id: { $nin: idsToExclude },
         author: { $ne: userId }
       };
@@ -1268,7 +1565,10 @@ export const suggestMetadata = async (req, res) => {
 export const getTrendingBlogs = async (req, res) => {
   try {
     const { page, limit } = req.query;
-    const blogs = await Blog.find({ status: 'published' })
+    const trendingFilter = req.user?.role === 'admin'
+      ? { status: 'published' }
+      : { status: 'published', moderationStatus: { $ne: 'hidden' } };
+    const blogs = await Blog.find(trendingFilter)
       .populate('author', 'name profileImage badge')
       .populate('collaborators', 'name profileImage');
 
