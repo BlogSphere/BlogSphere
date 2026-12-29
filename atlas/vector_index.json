@@ -1,0 +1,30 @@
+{
+  "name": "blog_vector_index",
+  "type": "vectorSearch",
+  "definition": {
+    "fields": [
+      {
+        "type": "vector",
+        "path": "embedding",
+        "numDimensions": 768,
+        "similarity": "cosine"
+      },
+      {
+        "type": "filter",
+        "path": "categories"
+      },
+      {
+        "type": "filter",
+        "path": "isPublished"
+      },
+      {
+        "type": "filter",
+        "path": "likeCount"
+      },
+      {
+        "type": "filter",
+        "path": "_id"
+      }
+    ]
+  }
+}

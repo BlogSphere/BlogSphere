@@ -20,12 +20,13 @@ const CommentSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Comment',
     default: null
-  },
-  createdAt: {
-    type: Date,
-    default: Date.now
   }
+}, {
+  timestamps: true
 });
+
+CommentSchema.index({ blogId: 1, createdAt: -1 });
+CommentSchema.index({ parentComment: 1 });
 
 const Comment = mongoose.model('Comment', CommentSchema);
 export default Comment;

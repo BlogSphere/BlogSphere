@@ -4,6 +4,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { useToast } from '../context/ToastContext.jsx';
 import { Eye, Heart, Clock, Volume2, Globe, Sparkles, History, Bookmark, MessageSquare, MessageSquareOff, CornerDownRight, Play, Pause, Square, Trash2, ArrowLeft, Check, UserPlus, UserMinus, X, AlertCircle, Mail, FolderPlus, BookOpen } from 'lucide-react';
 import api from '../utils/api.js';
+import BlogCard from '../components/BlogCard.jsx';
 import confetti from 'canvas-confetti';
 import { motion, AnimatePresence } from 'framer-motion';
 import { updateCurrentUser } from '../redux/authSlice.js';
@@ -200,6 +201,11 @@ export default function BlogDetail() {
   const [reactions, setReactions] = useState({ thumbsUp: [], heart: [], clap: [], laugh: [] });
   const [inCollections, setInCollections] = useState([]);
 
+  // Similar Articles (Atlas Vector Search) states
+  const [similarArticles, setSimilarArticles] = useState([]);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  const [similarNotice, setSimilarNotice] = useState('');
+
   // Followers states
   const [followersCount, setFollowersCount] = useState(0);
   const [isFollowing, setIsFollowing] = useState(false);
@@ -310,6 +316,23 @@ export default function BlogDetail() {
             setInCollections(cRes.data.collections || []);
           })
           .catch(console.error);
+
+        // Fetch semantically similar articles via Atlas Vector Search
+        setSimilarLoading(true);
+        setSimilarNotice('');
+        api.get(`/api/blogs/${data._id}/similar`, { params: { limit: 4 } })
+          .then((sRes) => {
+            setSimilarArticles(sRes.data.blogs || []);
+          })
+          .catch((sErr) => {
+            setSimilarArticles([]);
+            setSimilarNotice(
+              sErr.response?.data?.error || 'Vector similarity search is not available yet.'
+            );
+          })
+          .finally(() => {
+            setSimilarLoading(false);
+          });
           
         setLoading(false);
       })
@@ -2146,6 +2169,37 @@ export default function BlogDetail() {
             ))}
         </div>
       </div>
+
+      {/* Similar Articles (Atlas Vector Search) */}
+      <section className="mt-12 pt-8 border-t border-slate-200 dark:border-slate-800 space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <Sparkles className="w-5 h-5 text-amber-500" />
+            <span>Similar Articles</span>
+          </h2>
+          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+            Vector Search
+          </span>
+        </div>
+
+        {similarLoading ? (
+          <div className="grid sm:grid-cols-2 gap-6">
+            {[1, 2].map((i) => (
+              <div key={i} className="animate-pulse h-56 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800" />
+            ))}
+          </div>
+        ) : similarArticles.length > 0 ? (
+          <div className="grid sm:grid-cols-2 gap-6">
+            {similarArticles.map((item) => (
+              <BlogCard key={item._id} blog={item} />
+            ))}
+          </div>
+        ) : (
+          <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#141720] text-xs text-slate-500 dark:text-slate-400">
+            {similarNotice || 'No similar articles found yet.'}
+          </div>
+        )}
+      </section>
 
       {/* Report Post Modal */}
       {reportOpen && (

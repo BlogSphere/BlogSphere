@@ -33,7 +33,9 @@ export default function Home() {
   const [searchInput, setSearchInput] = useState(search || '');
   const [selectedCategory, setSelectedCategory] = useState(category || '');
   const [selectedTag, setSelectedTag] = useState(tag || '');
-  const [sortOption, setSortOption] = useState('newest'); // 'newest', 'views', 'likes'
+  const [sortOption, setSortOption] = useState('recent'); // 'recent', 'trending', 'most-viewed', 'likes'
+  const [searchMode, setSearchMode] = useState(null); // 'hybrid' | 'keyword-fallback' | null
+  const [searchNotice, setSearchNotice] = useState('');
 
   // Sync state with URL changes
   useEffect(() => {
@@ -77,6 +79,8 @@ export default function Home() {
     }
 
     if (activeFeedTab === 'all' && searchType === 'authors') {
+      setSearchMode(null);
+      setSearchNotice('');
       api.get('/api/users/search/authors', { params: { search: searchInput } })
         .then((res) => {
           setUsersList(res.data.users || []);
@@ -94,6 +98,40 @@ export default function Home() {
       return;
     }
 
+    // Use the new hybrid vector + keyword search endpoint when searching articles
+    if (activeFeedTab === 'all' && searchType === 'blogs' && searchInput.trim() && !selectedTag) {
+      api.get('/api/search', {
+        params: {
+          q: searchInput.trim(),
+          ...(selectedCategory ? { category: selectedCategory } : {}),
+          limit: 12
+        }
+      })
+        .then((res) => {
+          setBlogs(res.data.results || []);
+          setSearchMode(res.data.mode || 'hybrid');
+          setSearchNotice(res.data.notice || '');
+          setUsersList([]);
+          setHasMore(false);
+          setTotalPages(1);
+          setPage(1);
+          setLoading(false);
+          setLoadingMore(false);
+        })
+        .catch((err) => {
+          console.error(err);
+          setSearchMode(null);
+          setSearchNotice('');
+          setLoading(false);
+          setLoadingMore(false);
+          setHasMore(false);
+        });
+      return;
+    }
+
+    setSearchMode(null);
+    setSearchNotice('');
+
     let endpoint = '/api/blogs';
     if (activeFeedTab === 'recommended') {
       endpoint = '/api/blogs/recommendations';
@@ -110,7 +148,7 @@ export default function Home() {
       if (selectedCategory) params.category = selectedCategory;
       if (selectedTag) params.tag = selectedTag;
       if (searchInput) params.search = searchInput;
-      if (sortOption) params.sortBy = sortOption;
+      if (sortOption) params.sort = sortOption;
     }
 
     api.get(endpoint, { params })
@@ -226,19 +264,22 @@ export default function Home() {
                     onChange={(e) => setSortOption(e.target.value)}
                     className="px-3.5 py-2.5 text-xs font-semibold rounded-xl border bg-slate-50 border-slate-200 dark:bg-[#0b0d11] dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none dark:focus:border-slate-700 cursor-pointer"
                   >
-                    <option value="newest">Latest First</option>
-                    <option value="views">Most Read</option>
-                    <option value="likes">Most Applauded</option>
+                    <option value="recent">Latest First</option>
+                    <option value="trending">Trending Score</option>
+                    <option value="most-viewed">Most Viewed</option>
+                    <option value="likes">Most Liked</option>
                   </select>
 
                   {/* Reset Filters */}
-                  {(selectedCategory || selectedTag || searchInput || sortOption !== 'newest') && (
+                  {(selectedCategory || selectedTag || searchInput || sortOption !== 'recent') && (
                     <button
                       onClick={() => {
                         setSearchInput('');
                         setSelectedCategory('');
                         setSelectedTag('');
-                        setSortOption('newest');
+                        setSortOption('recent');
+                        setSearchMode(null);
+                        setSearchNotice('');
                         setSearchType('blogs');
                         navigate('/');
                       }}
@@ -273,6 +314,31 @@ export default function Home() {
                     {type.label}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {/* Active Hybrid / Semantic Search Mode Indicator */}
+            {activeFeedTab === 'all' && searchType === 'blogs' && searchMode && (
+              <div className="mb-4 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141720] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider text-[10px] ${
+                      searchMode === 'hybrid'
+                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30'
+                    }`}
+                  >
+                    {searchMode === 'hybrid' ? 'Hybrid Vector Search' : 'Keyword Fallback'}
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300">
+                    Results for <strong>"{searchInput.trim()}"</strong>
+                  </span>
+                </div>
+                {searchNotice && (
+                  <span className="text-[11px] text-slate-400 truncate max-w-md" title={searchNotice}>
+                    {searchNotice}
+                  </span>
+                )}
               </div>
             )}
 
