@@ -156,6 +156,29 @@ const BlogSchema = new mongoose.Schema({
   embeddingModel: {
     type: String,
     default: ''
+  },
+  sentiment: {
+    type: String,
+    enum: ['positive', 'negative', 'neutral', 'unknown'],
+    default: 'unknown'
+  },
+  sentimentConfidence: {
+    type: Number,
+    default: 0
+  },
+  moderationStatus: {
+    type: String,
+    enum: ['approved', 'review', 'hidden'],
+    default: 'approved'
+  },
+  toxicityScores: {
+    toxicity: { type: Number, default: 0 },
+    severe_toxicity: { type: Number, default: 0 },
+    insult: { type: Number, default: 0 },
+    threat: { type: Number, default: 0 },
+    identity_attack: { type: Number, default: 0 },
+    obscene: { type: Number, default: 0 },
+    sexual_explicit: { type: Number, default: 0 }
   }
 }, {
   timestamps: true,
@@ -205,6 +228,7 @@ BlogSchema.index({ categories: 1, publishedAt: -1 });
 BlogSchema.index({ status: 1, isPublished: 1, publishedAt: -1 });
 BlogSchema.index({ category: 1, createdAt: -1 });
 BlogSchema.index({ tags: 1 });
+BlogSchema.index({ moderationStatus: 1, 'toxicityScores.toxicity': -1 });
 
 BlogSchema.virtual('collections', {
   ref: 'Collection',

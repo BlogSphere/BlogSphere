@@ -4,6 +4,7 @@ import Notification from '../models/Notification.js';
 import { checkRestrictedContent } from './restrictedWordController.js';
 import { recalculateReputation } from './userController.js';
 import { isValidObjectId, parseBoundedInt, validateNonEmptyString } from '../utils/validate.js';
+import { analyzeContent, getFlaggedCategories, ZERO_TOXICITY } from '../services/contentGuard.js';
 
 /**
  * Creates a comment (or reply) on a blog and keeps Blog.commentCount consistent.
@@ -43,11 +44,39 @@ export const createComment = async (req, res) => {
       return res.status(403).json({ error: 'Comments are disabled for this article.' });
     }
 
+    // Local content moderation gate (toxicity blocks/flags; sentiment is metadata only)
+    // Fails open: if moderation throws, still save the comment for human review
+    let moderationStatus = 'approved';
+    let sentiment = { label: 'unknown', confidence: 0 };
+    let toxicityScores = { ...ZERO_TOXICITY };
+
+    try {
+      const result = await analyzeContent(textCheck.value);
+      sentiment = result.sentiment;
+      toxicityScores = result.toxicity;
+
+      if (result.action === 'hide') {
+        return res.status(422).json({
+          error: 'Comment blocked by moderation.',
+          flaggedCategories: getFlaggedCategories(result.toxicity)
+        });
+      }
+
+      moderationStatus = result.action === 'flag' ? 'review' : 'approved';
+    } catch (modErr) {
+      console.error('[ContentGuard] Comment moderation failed (failing open to review):', modErr.message);
+      moderationStatus = 'review';
+    }
+
     const comment = new Comment({
       blogId,
       userId,
       text: textCheck.value,
-      parentComment: parentComment || null
+      parentComment: parentComment || null,
+      sentiment: sentiment.label,
+      sentimentConfidence: sentiment.confidence,
+      moderationStatus,
+      toxicityScores
     });
 
     await comment.save();
@@ -109,9 +138,13 @@ export const getCommentsByBlog = async (req, res) => {
     }
 
     const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
-    const total = await Comment.countDocuments({ blogId });
+    const isAdmin = req.user?.role === 'admin';
+    const filter = isAdmin
+      ? { blogId }
+      : { blogId, moderationStatus: { $ne: 'hidden' } };
+    const total = await Comment.countDocuments(filter);
 
-    let query = Comment.find({ blogId })
+    let query = Comment.find(filter)
       .populate('userId', 'name profileImage')
       .sort({ createdAt: 1 }); // Oldest first for chronological order
 
@@ -177,7 +210,10 @@ export const deleteComment = async (req, res) => {
     const deletedCount = 1 + (replyDeleteResult?.deletedCount || 0);
 
     if (blog) {
-      const updatedCount = await Comment.countDocuments({ blogId: blog._id });
+      const updatedCount = await Comment.countDocuments({
+        blogId: blog._id,
+        moderationStatus: { $ne: 'hidden' }
+      });
       await Blog.updateOne({ _id: blog._id }, { $set: { commentCount: updatedCount } });
       await recalculateReputation(blog.author);
     }

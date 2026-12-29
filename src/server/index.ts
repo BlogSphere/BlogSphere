@@ -19,6 +19,7 @@ import restrictedWordsRoutes from './routes/restrictedWords';
 import communityRoutes from './routes/community';
 import collectionRoutes from './routes/collection';
 import searchRoutes from './routes/search.routes';
+import adminRoutes from './routes/admin.routes';
 import Blog from './models/Blog';
 
 dotenv.config();
@@ -64,6 +65,7 @@ app.use('/api/restricted-words', restrictedWordsRoutes);
 app.use('/api/communities', communityRoutes);
 app.use('/api/collections', collectionRoutes);
 app.use('/api/search', searchRoutes);
+app.use('/api/admin', adminRoutes);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

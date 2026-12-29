@@ -15,6 +15,7 @@ import { queueBlogEmbedding } from '../services/embedding.service.js';
 import { similarBlogs, VectorSearchError } from '../services/vectorStore.js';
 import { getVectorConfig } from '../config/vector.config.js';
 import { isValidObjectId, parseBoundedInt } from '../utils/validate.js';
+import { analyzeContent, buildModerationText, getFlaggedCategories, ZERO_TOXICITY } from '../services/contentGuard.js';
 
 // Short-TTL in-memory dedupe cache for POST /api/blogs/:id/view
 const recentViewCache = new Map();
@@ -278,6 +279,35 @@ export const createBlog = async (req, res) => {
       finalScheduledPublishTime = schedTime;
     }
 
+    // Local content moderation gate (toxicity blocks/flags; sentiment is metadata only)
+    // Fails open: if moderation throws, still save the blog with moderationStatus: "review"
+    let moderationStatus = 'approved';
+    let sentiment = { label: 'unknown', confidence: 0 };
+    let toxicityScores = { ...ZERO_TOXICITY };
+
+    try {
+      const moderationText = buildModerationText({
+        title,
+        summary: req.body.summary || req.body.excerpt || '',
+        content
+      }, 4000);
+      const result = await analyzeContent(moderationText);
+      sentiment = result.sentiment;
+      toxicityScores = result.toxicity;
+
+      if (result.action === 'hide') {
+        return res.status(422).json({
+          error: 'Blog blocked by moderation.',
+          flaggedCategories: getFlaggedCategories(result.toxicity)
+        });
+      }
+
+      moderationStatus = result.action === 'flag' ? 'review' : 'approved';
+    } catch (modErr) {
+      console.error('[ContentGuard] Blog creation moderation failed (failing open to review):', modErr.message);
+      moderationStatus = 'review';
+    }
+
     // Generate unique concise slug with unique ID
     const slug = await generateUniqueSlug(title);
 
@@ -294,7 +324,11 @@ export const createBlog = async (req, res) => {
       community: community || null,
       isAnonymous: isAnonymous || false,
       commentsEnabled: commentsEnabled !== undefined ? Boolean(commentsEnabled) : true,
-      scheduledPublishTime: finalScheduledPublishTime
+      scheduledPublishTime: finalScheduledPublishTime,
+      sentiment: sentiment.label,
+      sentimentConfidence: sentiment.confidence,
+      moderationStatus,
+      toxicityScores
     });
 
     await blog.save();
@@ -384,6 +418,11 @@ export const getBlogs = async (req, res) => {
       query.status = status;
     } else if (!status) {
       query.status = 'published';
+    }
+
+    // Exclude moderation-hidden blogs from public reads (admins can still view them)
+    if (req.user?.role !== 'admin') {
+      query.moderationStatus = { $ne: 'hidden' };
     }
 
     if (search) {
@@ -533,6 +572,10 @@ export const getBlogBySlug = async (req, res) => {
       return res.status(404).json({ error: 'Blog post not found.' });
     }
 
+    if (blog.moderationStatus === 'hidden' && req.user?.role !== 'admin') {
+      return res.status(404).json({ error: 'Blog post not found.' });
+    }
+
     // Increment views
     blog.views += 1;
     await blog.save();
@@ -613,6 +656,36 @@ export const updateBlog = async (req, res) => {
       return res.status(400).json({ error: `Content contains restricted words: ${foundRestricted.join(', ')}` });
     }
 
+    // Re-run local content moderation gate when title, summary, or content changes
+    let updatedModeration = null;
+    if (title !== undefined || content !== undefined || req.body.summary !== undefined || req.body.excerpt !== undefined) {
+      try {
+        const moderationText = buildModerationText({
+          title: title !== undefined ? title : blog.title,
+          summary: req.body.summary !== undefined ? req.body.summary : (req.body.excerpt !== undefined ? req.body.excerpt : blog.summary),
+          content: finalContent
+        }, 4000);
+        const result = await analyzeContent(moderationText);
+
+        if (result.action === 'hide') {
+          return res.status(422).json({
+            error: 'Blog blocked by moderation.',
+            flaggedCategories: getFlaggedCategories(result.toxicity)
+          });
+        }
+
+        updatedModeration = {
+          sentiment: result.sentiment.label,
+          sentimentConfidence: result.sentiment.confidence,
+          moderationStatus: result.action === 'flag' ? 'review' : 'approved',
+          toxicityScores: result.toxicity
+        };
+      } catch (modErr) {
+        console.error('[ContentGuard] Blog update moderation failed (failing open to review):', modErr.message);
+        updatedModeration = { moderationStatus: 'review' };
+      }
+    }
+
     // Validate scheduled publish time
     let finalScheduledPublishTime = blog.scheduledPublishTime;
     const finalStatus = status !== undefined ? status : blog.status;
@@ -674,6 +747,12 @@ export const updateBlog = async (req, res) => {
     }
     if (isAuthor) {
       blog.collaborators = collaborators !== undefined ? collaborators : blog.collaborators;
+    }
+    if (updatedModeration) {
+      if (updatedModeration.sentiment !== undefined) blog.sentiment = updatedModeration.sentiment;
+      if (updatedModeration.sentimentConfidence !== undefined) blog.sentimentConfidence = updatedModeration.sentimentConfidence;
+      if (updatedModeration.moderationStatus !== undefined) blog.moderationStatus = updatedModeration.moderationStatus;
+      if (updatedModeration.toxicityScores !== undefined) blog.toxicityScores = updatedModeration.toxicityScores;
     }
     blog.updatedAt = Date.now();
 
@@ -903,6 +982,9 @@ export const getMostViewedBlogs = async (req, res) => {
       : null;
 
     const filter = { status: 'published' };
+    if (req.user?.role !== 'admin') {
+      filter.moderationStatus = { $ne: 'hidden' };
+    }
     if (category) {
       filter.$or = [{ category }, { categories: category }];
     }
@@ -974,6 +1056,7 @@ export const getRecommendations = async (req, res) => {
 
       const query = {
         status: 'published',
+        moderationStatus: { $ne: 'hidden' },
         _id: { $nin: idsToExclude },
         author: { $ne: userId }
       };
@@ -1482,7 +1565,10 @@ export const suggestMetadata = async (req, res) => {
 export const getTrendingBlogs = async (req, res) => {
   try {
     const { page, limit } = req.query;
-    const blogs = await Blog.find({ status: 'published' })
+    const trendingFilter = req.user?.role === 'admin'
+      ? { status: 'published' }
+      : { status: 'published', moderationStatus: { $ne: 'hidden' } };
+    const blogs = await Blog.find(trendingFilter)
       .populate('author', 'name profileImage badge')
       .populate('collaborators', 'name profileImage');
 

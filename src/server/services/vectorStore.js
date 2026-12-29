@@ -189,7 +189,10 @@ export const keywordSearch = async (query, { limit = 10, category, minLikes, isP
   };
 
   if (isPublishedOnly) {
-    match.$and = [{ $or: [{ status: 'published' }, { isPublished: true }] }];
+    match.$and = [
+      { $or: [{ status: 'published' }, { isPublished: true }] },
+      { moderationStatus: { $ne: 'hidden' } }
+    ];
   }
   if (category) {
     match.$and = [
