@@ -160,7 +160,16 @@ export const updateUser = async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
+    const mainAdminEmail = (process.env.ADMIN_EMAIL || 'pateldeep042007@gmail.com').toLowerCase();
+    const isMainAdmin = user.email?.toLowerCase() === mainAdminEmail;
+
     if (role) {
+      if (role === 'admin' && !isMainAdmin) {
+        return res.status(403).json({ error: `Only ${mainAdminEmail} can hold the admin role.` });
+      }
+      if (isMainAdmin && role !== 'admin') {
+        return res.status(403).json({ error: 'Cannot change the role of the main admin account.' });
+      }
       user.role = role;
     }
     await user.save();

@@ -290,25 +290,51 @@ server.on('error', (err: NodeJS.ErrnoException) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`BlogSphere backend running on port ${PORT}`);
 
-  // Create default admin user if not exists
+  // Ensure only the main admin from .env exists as admin
   (async () => {
     try {
       const User = (await import('./models/User.js')).default;
       const bcrypt = (await import('bcryptjs')).default;
-      const admin = await User.findOne({ email: 'admin@admin.com' });
+      const adminEmail = process.env.ADMIN_EMAIL || 'pateldeep042007@gmail.com';
+      const adminPassword = process.env.ADMIN_PASSWORD || 'Deep9876@@##';
+      const adminName = process.env.ADMIN_NAME || 'Deep Patel';
+      const adminUsername = process.env.ADMIN_USERNAME || 'pateldeep04';
+
+      // Demote any other admin accounts so only the main admin holds the admin role
+      await User.updateMany(
+        { role: 'admin', email: { $ne: adminEmail } },
+        { $set: { role: 'author' } }
+      );
+
+      const admin = await User.findOne({ email: adminEmail });
       if (!admin) {
-        const hashedPassword = await bcrypt.hash('admin123', 10);
+        const hashedPassword = await bcrypt.hash(adminPassword, 10);
         const newAdmin = new User({
-          name: 'System Admin',
-          username: 'admin1',
-          email: 'admin@admin.com',
+          name: adminName,
+          username: adminUsername,
+          email: adminEmail,
           password: hashedPassword,
           role: 'admin',
           bio: 'System Administrator of BlogSphere Platform.',
           profileImage: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=150'
         });
         await newAdmin.save();
-        console.log('[System Init] Created default admin account: admin@admin.com / admin123');
+        console.log(`[System Init] Created main admin account: ${adminEmail}`);
+      } else {
+        let updated = false;
+        if (admin.role !== 'admin') {
+          admin.role = 'admin';
+          updated = true;
+        }
+        const isPasswordMatch = await bcrypt.compare(adminPassword, admin.password);
+        if (!isPasswordMatch) {
+          admin.password = await bcrypt.hash(adminPassword, 10);
+          updated = true;
+        }
+        if (updated) {
+          await admin.save();
+          console.log(`[System Init] Synchronized main admin account: ${adminEmail}`);
+        }
       }
     } catch (err: any) {
       console.error('Default admin check error:', err.message);

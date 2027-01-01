@@ -473,7 +473,7 @@ export default function Admin() {
                   <th className="pb-3 pl-2">User details</th>
                   <th className="pb-3">Email Address</th>
                   <th className="pb-3">Current Role</th>
-                  <th className="pb-3">Update Role</th>
+                  {/* <th className="pb-3">Update Role</th> */}
                   <th className="pb-3 text-right pr-2">Actions</th>
                 </tr>
               </thead>
@@ -499,6 +499,7 @@ export default function Admin() {
                         {usr.role}
                       </span>
                     </td>
+                    {/* Update Role column removed - only pateldeep042007@gmail.com is main admin
                     <td className="py-4">
                       {usr._id !== user._id ? (
                         <select
@@ -514,6 +515,7 @@ export default function Admin() {
                         <span className="text-[10px] text-slate-400 italic">Self Account</span>
                       )}
                     </td>
+                    */}
                     <td className="py-4 text-right pr-2">
                       {usr._id !== user._id && (
                         <button
