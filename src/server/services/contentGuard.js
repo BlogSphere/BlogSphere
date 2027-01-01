@@ -13,7 +13,7 @@ const parseThreshold = (raw, fallback) => {
  */
 export const THRESHOLDS = {
   get HIDE() {
-    return parseThreshold(process.env.MODERATION_HIDE_THRESHOLD, 0.85);
+    return parseThreshold(process.env.MODERATION_HIDE_THRESHOLD, 0.98);
   },
   get FLAG() {
     return parseThreshold(process.env.MODERATION_FLAG_THRESHOLD, 0.60);

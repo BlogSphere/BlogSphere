@@ -15,7 +15,7 @@ Local, offline content moderation for blogs and comments — **no API keys, no e
 Configured via environment variables (defaults live in `src/server/services/contentGuard.js`):
 
 ```env
-MODERATION_HIDE_THRESHOLD=0.85
+MODERATION_HIDE_THRESHOLD=0.98
 MODERATION_FLAG_THRESHOLD=0.60
 # Optional: "q8" (default, ~56 MB Detoxify model) or "fp32" (~466 MB)
 MODERATION_PRECISION=q8
@@ -24,8 +24,8 @@ MODERATION_PRECISION=q8
 | Max toxicity score | Action | Result |
 |---|---|---|
 | `< 0.60` (`FLAG`) | `allow` | Saved with `moderationStatus: "approved"` and shown publicly. |
-| `0.60 – 0.84` | `flag` | Saved with `moderationStatus: "review"` for admin review. |
-| `>= 0.85` (`HIDE`) | `hide` | Rejected with HTTP `422` and `{ error, flaggedCategories }`. |
+| `0.60 – 0.97` | `flag` | Saved with `moderationStatus: "review"` for admin review. |
+| `>= 0.98` (`HIDE`) | `hide` | Rejected with HTTP `422` and `{ error, flaggedCategories }`. |
 | Moderation error | fail-open | Saved with `moderationStatus: "review"` so user content is never lost. |
 
 - Lower `MODERATION_HIDE_THRESHOLD` (e.g. `0.75`) for stricter blocking.
