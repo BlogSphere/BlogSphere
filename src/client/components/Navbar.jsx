@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { logoutUser } from '../redux/authSlice.js';
-import { Bell, Search, Sun, Moon, PenSquare, LogOut, User, Menu, X, ChevronDown, Check, Brain, Trophy, BookOpen, LayoutDashboard, Sparkles, Flame, Zap } from 'lucide-react';
+import { Bell, Search, Sun, Moon, PenSquare, LogOut, User, Menu, X, ChevronDown, Check, Brain, Trophy, BookOpen, LayoutDashboard, Sparkles, Flame, Zap, History } from 'lucide-react';
 import GamificationModal from './GamificationModal.jsx';
 import api from '../utils/api.js';
 import socket from '../utils/socket.js';
@@ -22,6 +22,7 @@ export default function Navbar() {
   );
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [showSearchBar, setShowSearchBar] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -90,6 +91,8 @@ export default function Navbar() {
   const handleSearch = (e) => {
     e.preventDefault();
     if (searchQuery.trim()) {
+      setShowSearchBar(false);
+      setMobileMenuOpen(false);
       navigate(`/?search=${encodeURIComponent(searchQuery.trim())}`);
     }
   };
@@ -142,9 +145,9 @@ export default function Navbar() {
   return (
     <nav className="sticky top-0 z-50 transition-all border-b border-slate-200/90 dark:border-slate-800/80 bg-white/90 dark:bg-[#0b0d11]/90 backdrop-blur-md w-full">
       <div className="w-full px-4 sm:px-6 lg:px-8 mx-auto max-w-[1700px]">
-        <div className="flex justify-between h-16">
+        <div className="flex items-center justify-between gap-2 lg:gap-4 h-16 min-w-0">
           {/* Brand Logo & Main Nav */}
-          <div className="flex items-center gap-3 lg:gap-6 shrink-0">
+          <div className="flex items-center gap-3 lg:gap-4 shrink-0">
             <Link to="/" className="flex items-center gap-2.5 group shrink-0">
               <div className="p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 transition-transform group-hover:scale-105 shadow-xs shrink-0">
                 <img src={logo} alt="BlogSphere Logo" className="w-8 h-8 object-contain shrink-0" />
@@ -154,10 +157,10 @@ export default function Navbar() {
               </span>
             </Link>
 
-            <div className="hidden md:flex items-center gap-1 text-xs font-bold pl-3 lg:pl-6 border-l border-slate-200 dark:border-slate-800 shrink-0">
+            <div className="hidden lg:flex items-center gap-0.5 xl:gap-1 text-xs font-bold pl-3 xl:pl-5 border-l border-slate-200 dark:border-slate-800 shrink-0">
               <Link 
                 to="/" 
-                className={`px-3 py-1.5 rounded-full transition-all ${
+                className={`px-2.5 xl:px-3 py-1.5 rounded-full whitespace-nowrap transition-all ${
                   isActive('/') 
                     ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950 font-bold shadow-xs' 
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
@@ -167,7 +170,7 @@ export default function Navbar() {
               </Link>
               <Link 
                 to="/collections" 
-                className={`px-3 py-1.5 rounded-full transition-all ${
+                className={`px-2.5 xl:px-3 py-1.5 rounded-full whitespace-nowrap transition-all ${
                   isActive('/collections') 
                     ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950 font-bold shadow-xs' 
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
@@ -177,7 +180,7 @@ export default function Navbar() {
               </Link>
               <Link 
                 to="/communities" 
-                className={`px-3 py-1.5 rounded-full transition-all ${
+                className={`px-2.5 xl:px-3 py-1.5 rounded-full whitespace-nowrap transition-all ${
                   isActive('/communities') 
                     ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950 font-bold shadow-xs' 
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
@@ -187,7 +190,7 @@ export default function Navbar() {
               </Link>
               <Link 
                 to="/connect" 
-                className={`px-3 py-1.5 rounded-full transition-all ${
+                className={`px-2.5 xl:px-3 py-1.5 rounded-full whitespace-nowrap transition-all ${
                   isActive('/connect') 
                     ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950 font-bold shadow-xs' 
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
@@ -197,7 +200,7 @@ export default function Navbar() {
               </Link>
               <Link 
                 to="/leaderboard" 
-                className={`px-3 py-1.5 rounded-full transition-all ${
+                className={`px-2.5 xl:px-3 py-1.5 rounded-full whitespace-nowrap transition-all ${
                   isActive('/leaderboard') 
                     ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950 font-bold shadow-xs' 
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
@@ -209,7 +212,7 @@ export default function Navbar() {
           </div>
 
           {/* Search bar */}
-          <div className="flex-1 max-w-xs xl:max-w-sm mx-2 lg:mx-4 my-auto hidden md:block min-w-[100px]">
+          <div className="flex-1 max-w-xs 2xl:max-w-sm mx-2 my-auto hidden lg:block min-w-[160px]">
             <form onSubmit={handleSearch} className="relative">
               <input
                 type="text"
@@ -223,7 +226,17 @@ export default function Navbar() {
           </div>
 
           {/* Controls & User Profile Dropdown */}
-          <div className="flex items-center gap-2 lg:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 lg:gap-2.5 shrink-0">
+
+            {/* Search Toggle for < lg screens */}
+            <button
+              type="button"
+              onClick={() => setShowSearchBar((prev) => !prev)}
+              className="p-2 transition-colors rounded-full bg-slate-100 dark:bg-[#141720] border border-slate-200 dark:border-slate-800 shrink-0 text-slate-600 dark:text-slate-300 hover:text-amber-500 lg:hidden hidden sm:flex"
+              title="Search Articles"
+            >
+              <Search className="w-4 h-4" />
+            </button>
 
             {/* Dark Mode Toggle */}
             <button
@@ -263,7 +276,7 @@ export default function Navbar() {
                 {/* Daily Briefs */}
                 <Link
                   to="/daily-briefs"
-                  className="items-center gap-1.5 px-3 py-1.5 xl:px-3.5 xl:py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-all rounded-full bg-slate-100 dark:bg-[#141720] border border-slate-200 dark:border-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-800 hidden xl:flex shrink-0"
+                  className="items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-all rounded-full bg-slate-100 dark:bg-[#141720] border border-slate-200 dark:border-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-800 hidden 2xl:flex shrink-0"
                 >
                   <Brain className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                   <span>Briefs</span>
@@ -365,6 +378,26 @@ export default function Navbar() {
                           <LayoutDashboard className="w-4 h-4 text-amber-500" />
                           <span>Author Dashboard</span>
                         </Link>
+
+                        <Link
+                          to="/daily-briefs"
+                          onClick={() => setShowUserMenu(false)}
+                          className="flex items-center gap-2.5 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1a1e29] rounded-xl transition-colors"
+                        >
+                          <Brain className="w-4 h-4 text-amber-500" />
+                          <span>AI Daily Briefs</span>
+                        </Link>
+
+                        {user?.role !== 'admin' && (
+                          <Link
+                            to="/history"
+                            onClick={() => setShowUserMenu(false)}
+                            className="flex items-center gap-2.5 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1a1e29] rounded-xl transition-colors"
+                          >
+                            <History className="w-4 h-4 text-amber-500" />
+                            <span>Read History</span>
+                          </Link>
+                        )}
                       </div>
 
                       <div className="p-2 border-t border-slate-100 dark:border-[#232734]">
@@ -400,17 +433,41 @@ export default function Navbar() {
             {/* Mobile menu trigger */}
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="p-2 transition-colors rounded-full hover:bg-slate-100 dark:hover:bg-slate-900 md:hidden"
+              className="p-2 transition-colors rounded-full hover:bg-slate-100 dark:hover:bg-slate-900 lg:hidden"
             >
               {mobileMenuOpen ? <X className="w-5 h-5 text-slate-700 dark:text-slate-300" /> : <Menu className="w-5 h-5 text-slate-700 dark:text-slate-300" />}
             </button>
           </div>
         </div>
+
+        {/* Expandable Search Bar for < lg screens */}
+        {showSearchBar && (
+          <div className="pb-3 pt-1 lg:hidden animate-fade-in">
+            <form onSubmit={handleSearch} className="relative">
+              <input
+                type="text"
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search blogs, essays, topics..."
+                className="w-full py-2 pl-9 pr-10 text-xs font-medium transition-all border rounded-full bg-stone-100/90 border-stone-200 focus:outline-none focus:ring-1 focus:ring-amber-500 focus:bg-white dark:bg-stone-900/90 dark:border-stone-800 dark:focus:border-amber-500/60 dark:focus:bg-stone-900 text-stone-800 dark:text-stone-100 dark:placeholder-stone-500"
+              />
+              <Search className="absolute w-3.5 h-3.5 text-stone-400 dark:text-stone-500 top-2.5 left-3" />
+              <button
+                type="button"
+                onClick={() => setShowSearchBar(false)}
+                className="absolute right-2.5 top-2 p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          </div>
+        )}
       </div>
 
-      {/* Mobile Navigation Drawer */}
+      {/* Mobile / Tablet Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 md:hidden px-4 pt-3 pb-6 space-y-3 animate-fade-in">
+        <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 lg:hidden px-4 pt-3 pb-6 space-y-3 animate-fade-in">
           <div className="flex justify-center pb-1">
             <Stats24hBadge />
           </div>
@@ -471,6 +528,16 @@ export default function Navbar() {
                 <Brain className="w-4 h-4 text-amber-500" />
                 <span>AI Briefs</span>
               </Link>
+              {user?.role !== 'admin' && (
+                <Link
+                  to="/history"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex items-center gap-2 w-full justify-center px-4 py-2.5 text-xs font-extrabold text-slate-700 dark:text-slate-300 rounded-full bg-slate-100 dark:bg-slate-800"
+                >
+                  <History className="w-4 h-4 text-amber-500" />
+                  <span>Read History</span>
+                </Link>
+              )}
               {/* Mobile Gamification Button */}
               <button
                 onClick={() => {

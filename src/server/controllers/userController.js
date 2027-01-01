@@ -3,6 +3,9 @@ import User from '../models/User.js';
 import Blog from '../models/Blog.js';
 import Notification from '../models/Notification.js';
 import Comment from '../models/Comment.js';
+import ReadHistory from '../models/ReadHistory.js';
+import { sanitizeBlogObject } from './blogController.js';
+import { isValidObjectId, parseBoundedInt } from '../utils/validate.js';
 import axios from 'axios';
 import { getEnrichedGamification, recordGamificationAction } from '../services/gamificationService.js';
 
@@ -389,6 +392,102 @@ export const getBookmarks = async (req, res) => {
     const validSavedBlogs = (user.savedBlogs || []).filter(blog => blog !== null);
 
     res.status(200).json({ bookmarks: validSavedBlogs });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// Get authenticated user's blog read history
+export const getReadHistory = async (req, res) => {
+  try {
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const page = parseBoundedInt(req.query.page, 1, { min: 1, max: 10000 });
+    const limit = parseBoundedInt(req.query.limit, 10, { min: 1, max: 100 });
+
+    const entries = await ReadHistory.find({ user: req.user._id })
+      .sort({ lastReadAt: -1 })
+      .populate({
+        path: 'blog',
+        populate: { path: 'author', select: 'name username profileImage' }
+      })
+      .lean();
+
+    const isAdmin = req.user?.role === 'admin';
+    const validEntries = entries
+      .filter((entry) => entry.blog && (entry.blog.moderationStatus !== 'hidden' || isAdmin))
+      .map((entry) => ({
+        _id: entry._id,
+        firstReadAt: entry.firstReadAt,
+        lastReadAt: entry.lastReadAt,
+        readCount: entry.readCount || 1,
+        totalDurationSeconds: entry.totalDurationSeconds || 0,
+        completed: Boolean(entry.completed),
+        blog: sanitizeBlogObject(entry.blog)
+      }));
+
+    const stats = {
+      totalRead: validEntries.length,
+      completedCount: validEntries.filter((e) => e.completed).length,
+      totalTimeSeconds: validEntries.reduce((sum, e) => sum + (e.totalDurationSeconds || 0), 0)
+    };
+
+    let filtered = validEntries;
+    if (filter === 'completed') {
+      filtered = filtered.filter((e) => e.completed);
+    } else if (filter === 'in-progress') {
+      filtered = filtered.filter((e) => !e.completed);
+    }
+
+    if (search) {
+      filtered = filtered.filter((e) => {
+        const b = e.blog;
+        const inTitle = b.title?.toLowerCase().includes(search);
+        const inCategory = b.category?.toLowerCase().includes(search);
+        const inTags = Array.isArray(b.tags) && b.tags.some((t) => t.toLowerCase().includes(search));
+        const inAuthor = b.author?.name?.toLowerCase().includes(search);
+        return inTitle || inCategory || inTags || inAuthor;
+      });
+    }
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
+    const currentPage = Math.min(page, totalPages);
+    const startIdx = (currentPage - 1) * limit;
+
+    res.status(200).json({
+      history: filtered.slice(startIdx, startIdx + limit),
+      totalCount: validEntries.length,
+      filteredCount: filtered.length,
+      page: currentPage,
+      limit,
+      totalPages,
+      stats
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// Remove a single article from the user's read history
+export const removeReadHistoryItem = async (req, res) => {
+  try {
+    const { blogId } = req.params;
+    if (!isValidObjectId(String(blogId || ''))) {
+      return res.status(400).json({ error: 'Invalid blog ID.' });
+    }
+
+    await ReadHistory.deleteOne({ user: req.user._id, blog: blogId });
+    res.status(200).json({ message: 'Removed from read history', blogId });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// Clear all read history for the authenticated user
+export const clearReadHistory = async (req, res) => {
+  try {
+    await ReadHistory.deleteMany({ user: req.user._id });
+    res.status(200).json({ message: 'Read history cleared' });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

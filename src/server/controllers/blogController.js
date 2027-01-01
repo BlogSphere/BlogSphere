@@ -8,6 +8,7 @@ import Notification from '../models/Notification.js';
 import Community from '../models/Community.js';
 import Quiz from '../models/Quiz.js';
 import Comment from '../models/Comment.js';
+import ReadHistory from '../models/ReadHistory.js';
 import { checkRestrictedContent } from './restrictedWordController.js';
 import { recalculateReputation } from './userController.js';
 import { recommendationEngine } from '../services/ai/recommendationEngine.js';
@@ -21,7 +22,7 @@ import { analyzeContent, buildModerationText, getFlaggedCategories, ZERO_TOXICIT
 const recentViewCache = new Map();
 const VIEW_CACHE_MAX_SIZE = 5000;
 
-const sanitizeBlogObject = (blogDoc) => {
+export const sanitizeBlogObject = (blogDoc) => {
   if (!blogDoc) return null;
   const b = typeof blogDoc.toObject === 'function' ? blogDoc.toObject() : blogDoc;
   if (b.isAnonymous) {
@@ -579,6 +580,24 @@ export const getBlogBySlug = async (req, res) => {
     // Increment views
     blog.views += 1;
     await blog.save();
+
+    // Record read history for authenticated non-admin users (non-blocking)
+    if (req.user?._id && req.user.role !== 'admin') {
+      try {
+        const now = new Date();
+        await ReadHistory.findOneAndUpdate(
+          { user: req.user._id, blog: blog._id },
+          {
+            $set: { lastReadAt: now },
+            $inc: { readCount: 1 },
+            $setOnInsert: { firstReadAt: now }
+          },
+          { upsert: true }
+        );
+      } catch (historyErr) {
+        console.error('Read history tracking error:', historyErr.message);
+      }
+    }
 
     res.status(200).json({ blog: sanitizeBlogObject(blog) });
   } catch (error) {
@@ -1664,6 +1683,28 @@ export const updateBlogAnalytics = async (req, res) => {
     }
 
     await blog.save();
+
+    // Update duration & completion in authenticated non-admin user's read history
+    if (req.user?._id && req.user.role !== 'admin') {
+      try {
+        const safeDuration = typeof duration === 'number' && duration > 0 ? Math.round(duration) : 0;
+        const updateDoc = {
+          $set: { lastReadAt: new Date(), ...(completed ? { completed: true } : {}) },
+          $setOnInsert: { firstReadAt: new Date(), readCount: 1 }
+        };
+        if (safeDuration > 0) {
+          updateDoc.$inc = { totalDurationSeconds: safeDuration };
+        }
+        await ReadHistory.findOneAndUpdate(
+          { user: req.user._id, blog: blog._id },
+          updateDoc,
+          { upsert: true }
+        );
+      } catch (historyErr) {
+        console.error('Read history analytics update error:', historyErr.message);
+      }
+    }
+
     res.status(200).json({ message: 'Analytics recorded', blog });
   } catch (error) {
     res.status(500).json({ error: error.message });

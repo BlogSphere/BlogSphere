@@ -40,6 +40,16 @@ export const requireRole = (roles: string[]) => {
   };
 };
 
+export const disallowAdmin = (req: any, res: any, next: any) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  if (req.user.role === 'admin') {
+    return res.status(403).json({ error: 'Read history is only available for user accounts, not admin.' });
+  }
+  next();
+};
+
 export const optionalAuth = async (req: any, res: any, next: any) => {
   try {
     let token = req.cookies?.token;

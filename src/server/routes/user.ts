@@ -10,6 +10,9 @@ import {
   becomeAuthor,
   toggleBookmark,
   getBookmarks,
+  getReadHistory,
+  removeReadHistoryItem,
+  clearReadHistory,
   toggleNewsletter,
   toggleCategorySubscription,
   getDashboardStats,
@@ -19,7 +22,7 @@ import {
   getUserGamification,
   recordUserAction
 } from '../controllers/userController';
-import { auth, optionalAuth, requireRole } from '../middleware/auth';
+import { auth, optionalAuth, requireRole, disallowAdmin } from '../middleware/auth';
 
 const router = express.Router();
 
@@ -36,6 +39,9 @@ router.put('/profile', auth, updateOwnProfile);
 router.post('/become-author', auth, becomeAuthor);
 router.get('/bookmarks', auth, getBookmarks);
 router.post('/bookmarks/:blogId', auth, toggleBookmark);
+router.get('/read-history', auth, disallowAdmin, getReadHistory);
+router.delete('/read-history/:blogId', auth, disallowAdmin, removeReadHistoryItem);
+router.delete('/read-history', auth, disallowAdmin, clearReadHistory);
 router.post('/newsletter/:authorId', auth, toggleNewsletter);
 router.post('/subscribe-category', auth, toggleCategorySubscription);
 

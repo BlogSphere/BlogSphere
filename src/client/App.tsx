@@ -18,6 +18,7 @@ import AdCenter from './pages/AdCenter';
 import Collections from './pages/Collections';
 import CollectionDetail from './pages/CollectionDetail';
 import CollectionEditor from './pages/CollectionEditor';
+import ReadHistory from './pages/ReadHistory';
 import AddToCollectionModal from './components/collections/AddToCollectionModal.jsx';
 import api from './utils/api';
 import { LazyMotion, domAnimation, MotionConfig } from 'framer-motion';
@@ -128,6 +129,7 @@ export default function App() {
                 <Route path="/collections/:slug" element={<CollectionDetail />} />
                 <Route path="/collections/new" element={<CollectionEditor />} />
                 <Route path="/collections/:id/edit" element={<CollectionEditor />} />
+                <Route path="/history" element={<BlogProtectedRoute><ReadHistory /></BlogProtectedRoute>} />
                 {/* Fallback routes for unknown or removed paths */}
                 <Route path="/galaxy" element={<Navigate to="/" replace />} />
                 <Route path="*" element={<Navigate to="/" replace />} />

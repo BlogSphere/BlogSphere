@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import { 
   AlertCircle, User, Users, BookOpen, Settings2, Github, Twitter, Globe, 
   Bookmark, Mail, Check, X, Sparkles, Eye, Award, TrendingUp, ShieldCheck, Heart,
-  Lock, Flame, Zap, Trophy
+  Lock, Flame, Zap, Trophy, History, Clock, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import GamificationModal from '../components/GamificationModal.jsx';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -33,9 +33,14 @@ export default function Profile() {
   const [newsletterSubscribersCount, setNewsletterSubscribersCount] = useState(0);
 
   // Tabs & Bookmarks states
-  const [activeTab, setActiveTab] = useState('authored'); // 'authored', 'bookmarks', 'analytics'
+  const [activeTab, setActiveTab] = useState('authored'); // 'authored', 'bookmarks', 'history', 'analytics'
   const [bookmarks, setBookmarks] = useState([]);
   const [loadingBookmarks, setLoadingBookmarks] = useState(false);
+  const [readHistory, setReadHistory] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyTotalPages, setHistoryTotalPages] = useState(1);
+  const [historyTotalCount, setHistoryTotalCount] = useState(0);
   const [userGamification, setUserGamification] = useState(null);
   const [isGamificationOpen, setIsGamificationOpen] = useState(false);
 
@@ -107,7 +112,21 @@ export default function Profile() {
           setLoadingBookmarks(false);
         });
     }
-  }, [id, activeTab, isAuthenticated, currentUser?._id]);
+    if (isAuthenticated && currentUser?._id === id && currentUser?.role !== 'admin' && activeTab === 'history') {
+      setLoadingHistory(true);
+      api.get('/api/users/read-history', { params: { page: historyPage, limit: 10 } })
+        .then((res) => {
+          setReadHistory(res.data.history || []);
+          setHistoryTotalPages(res.data.totalPages || 1);
+          setHistoryTotalCount(res.data.filteredCount ?? (res.data.history || []).length);
+          setLoadingHistory(false);
+        })
+        .catch((err) => {
+          console.error(err);
+          setLoadingHistory(false);
+        });
+    }
+  }, [id, activeTab, historyPage, isAuthenticated, currentUser?._id, currentUser?.role]);
 
   const handleFollow = async () => {
     if (!isAuthenticated) return navigate('/login');
@@ -423,17 +442,33 @@ export default function Profile() {
             </button>
 
             {isSelf && (
-              <button
-                onClick={() => setActiveTab('bookmarks')}
-                className={`py-3.5 px-6 text-xs font-bold tracking-wide flex items-center gap-2 border-b-2 transition-all ${
-                  activeTab === 'bookmarks'
-                    ? 'border-amber-500 text-amber-500 dark:text-amber-400 dark:border-amber-400'
-                    : 'border-transparent text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
-                }`}
-              >
-                <Bookmark className="w-4 h-4" />
-                <span>Saved Bookmarks</span>
-              </button>
+              <>
+                <button
+                  onClick={() => setActiveTab('bookmarks')}
+                  className={`py-3.5 px-6 text-xs font-bold tracking-wide flex items-center gap-2 border-b-2 transition-all ${
+                    activeTab === 'bookmarks'
+                      ? 'border-amber-500 text-amber-500 dark:text-amber-400 dark:border-amber-400'
+                      : 'border-transparent text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+                  }`}
+                >
+                  <Bookmark className="w-4 h-4" />
+                  <span>Saved Bookmarks</span>
+                </button>
+
+                {currentUser?.role !== 'admin' && (
+                  <button
+                    onClick={() => setActiveTab('history')}
+                    className={`py-3.5 px-6 text-xs font-bold tracking-wide flex items-center gap-2 border-b-2 transition-all ${
+                      activeTab === 'history'
+                        ? 'border-amber-500 text-amber-500 dark:text-amber-400 dark:border-amber-400'
+                        : 'border-transparent text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+                    }`}
+                  >
+                    <History className="w-4 h-4" />
+                    <span>Read History</span>
+                  </button>
+                )}
+              </>
             )}
 
                         <button
@@ -499,6 +534,83 @@ export default function Profile() {
                   {bookmarks.map((blog) => (
                     <BlogCard key={blog._id} blog={blog} />
                   ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'history' && isSelf && currentUser?.role !== 'admin' && (
+            <div className="space-y-6">
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Your recently opened and read articles.
+                </p>
+                <Link
+                  to="/history"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors shadow-xs"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Manage Full History</span>
+                </Link>
+              </div>
+              {loadingHistory ? (
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {[1, 2, 3].map((i) => (
+                    <div key={i} className="animate-pulse bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl h-80" />
+                  ))}
+                </div>
+              ) : readHistory.length === 0 ? (
+                <div className="text-center py-16 border border-slate-200/80 dark:border-slate-800 rounded-3xl bg-white/60 dark:bg-slate-900/60 p-8 space-y-3">
+                  <History className="w-10 h-10 mx-auto text-slate-400 opacity-60" />
+                  <h4 className="text-base font-bold text-slate-800 dark:text-slate-200">No Reading History Yet</h4>
+                  <p className="text-xs text-slate-400 max-w-sm mx-auto">Open any article on BlogSphere and it will automatically appear here.</p>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {readHistory.map((entry) => (
+                      entry.blog ? (
+                        <div key={entry._id} className="space-y-2">
+                          <div className="flex items-center justify-between px-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-amber-500" />
+                              Read {new Date(entry.lastReadAt).toLocaleDateString()}
+                            </span>
+                            <span>Opened {entry.readCount}×</span>
+                          </div>
+                          <BlogCard blog={entry.blog} />
+                        </div>
+                      ) : null
+                    ))}
+                  </div>
+
+                  {historyTotalPages > 1 && (
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-slate-200 dark:border-[#232734]">
+                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Page {historyPage} of {historyTotalPages} ({historyTotalCount} total)
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={historyPage <= 1}
+                          onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold border border-slate-200 dark:border-[#232734] bg-white dark:bg-[#141720] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          <span>Prev</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={historyPage >= historyTotalPages}
+                          onClick={() => setHistoryPage((p) => Math.min(historyTotalPages, p + 1))}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold border border-slate-200 dark:border-[#232734] bg-white dark:bg-[#141720] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
